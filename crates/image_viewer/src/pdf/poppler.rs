@@ -1,13 +1,5 @@
 use std::{path::Path, process::Command};
 
-pub struct Page {
-    pub number: u32,
-    pub count: u32,
-    pub png: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
-
 fn run(command: &mut Command, path: &Path) -> Result<Vec<u8>, String> {
     let output = command.env("LC_ALL", "C").output().map_err(|error| {
         format!(
@@ -26,22 +18,58 @@ fn run(command: &mut Command, path: &Path) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-pub fn render(path: &Path, requested: u32, count: Option<u32>) -> Result<Page, String> {
+pub fn sizes(path: &Path) -> Result<Vec<(f32, f32)>, String> {
     if !path.is_absolute() || !path.is_file() {
         return Err("Open a local PDF file to preview it.".into());
     }
-    let count = match count {
-        Some(count) if count > 0 => count,
-        _ => {
-            let info = run(Command::new("/usr/bin/pdfinfo").arg(path), path)?;
-            String::from_utf8_lossy(&info)
-                .lines()
-                .find_map(|line| line.strip_prefix("Pages:")?.trim().parse::<u32>().ok())
-                .filter(|count| *count > 0)
-                .ok_or("Cannot determine the PDF page count.")?
+    let data = run(
+        Command::new("/usr/bin/pdfinfo")
+            .args(["-f", "1", "-l", "2147483647"])
+            .arg(path),
+        path,
+    )?;
+    let text = String::from_utf8_lossy(&data);
+    let count = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Pages:")?.trim().parse::<usize>().ok())
+        .filter(|count| *count > 0)
+        .ok_or("Cannot determine the PDF page count.")?;
+    let mut sizes = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        if fields.next() != Some("Page") {
+            continue;
         }
-    };
-    let number = requested.clamp(1, count);
+        let number = fields.next().and_then(|s| s.parse::<usize>().ok());
+        match fields.next() {
+            Some("size:") if number == Some(sizes.len() + 1) => {
+                let dimension = |s: Option<&str>| {
+                    s.and_then(|value| value.parse::<f32>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.)
+                        .ok_or("Invalid PDF page size.")
+                };
+                let width = dimension(fields.next())?;
+                fields.next();
+                let height = dimension(fields.next())?;
+                sizes.push((width, height));
+            }
+            Some("rot:")
+                if number == Some(sizes.len()) && matches!(fields.next(), Some("90" | "270")) =>
+            {
+                if let Some((width, height)) = sizes.last_mut() {
+                    std::mem::swap(width, height);
+                }
+            }
+            _ => {}
+        }
+    }
+    if sizes.len() != count {
+        return Err("Cannot read all PDF page sizes.".into());
+    }
+    Ok(sizes)
+}
+
+pub fn render(path: &Path, number: usize) -> Result<Vec<u8>, String> {
     let page = number.to_string();
     // Bound the longest side even for oversized drawings. Stdout avoids temporary files.
     let png = run(
@@ -49,6 +77,7 @@ pub fn render(path: &Path, requested: u32, count: Option<u32>) -> Result<Page, S
             .args([
                 "-png",
                 "-singlefile",
+                "-cropbox",
                 "-scale-to",
                 "2400",
                 "-f",
@@ -68,13 +97,7 @@ pub fn render(path: &Path, requested: u32, count: Option<u32>) -> Result<Page, S
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") || width == 0 || height == 0 {
         return Err("Invalid PDF page image.".into());
     }
-    Ok(Page {
-        number,
-        count,
-        png,
-        width,
-        height,
-    })
+    Ok(png)
 }
 
 #[cfg(test)]
@@ -108,17 +131,15 @@ mod tests {
         )
         .expect("write to string");
         std::fs::write(&path, pdf).map_err(|error| error.to_string())?;
-        let first = render(&path, 0, None)?;
-        assert_eq!(
-            (first.number, first.count, first.width, first.height),
-            (1, 2, 1200, 2400)
-        );
-        let last = render(&path, 3, Some(first.count))?;
-        assert_eq!((last.number, last.width, last.height), (2, 2400, 1200));
+        assert_eq!(sizes(&path)?, vec![(100., 200.), (200., 100.)]);
+        let first = render(&path, 1)?;
+        let last = render(&path, 2)?;
+        assert_eq!(first.get(16..20), Some(1200u32.to_be_bytes().as_slice()));
+        assert_eq!(last.get(16..20), Some(2400u32.to_be_bytes().as_slice()));
         std::fs::write(&path, b"invalid").map_err(|error| error.to_string())?;
-        assert!(render(&path, 1, None).is_err());
+        assert!(sizes(&path).is_err());
         std::fs::remove_file(&path).map_err(|error| error.to_string())?;
-        assert!(render(&path, 1, None).is_err());
+        assert!(sizes(&path).is_err());
         std::fs::remove_dir(dir).map_err(|error| error.to_string())
     }
 }

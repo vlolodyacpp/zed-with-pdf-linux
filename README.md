@@ -2,7 +2,7 @@
 
 This unofficial [Zed](https://github.com/zed-industries/zed) fork adds a read-only PDF tab for local Linux projects. It uses the system Poppler tools. The upstream download links below install standard Zed without these changes.
 
-**Experimental source build.** On Fedora 44 x86_64, the renderer test, module check and full development build passed. Opening a 38-page PDF in an isolated Zed profile launched both Poppler tools. Visual verification and interactive testing are still pending.
+**Experimental source build.** On Fedora 44 x86_64, the renderer test, module check and full development build passed. Opening a 38-page PDF in an isolated Zed profile triggered rendering of the first two pages. Visual verification and interactive testing are still pending.
 
 ## Build and run
 
@@ -14,21 +14,33 @@ cd zed-with-pdf-linux
 cargo run --locked -p zed -- /absolute/path/to/document.pdf
 ```
 
-Open a local PDF from the project panel or file finder. Use the arrows or Page Up and Page Down to turn pages. Home and End jump to the first and last pages. Use + and − to zoom, click the percentage to fit the page, and click Reload after rebuilding a document. Split the pane to keep a PDF beside your code.
+Open a local PDF from the project panel or file finder. Scroll continuously through the document from the moment it opens. Split the pane to keep a PDF beside your code.
 
-The viewer renders one page at a time with a 2400-pixel limit on the long edge. It does not support text selection, search, password prompts, automatic refresh or remote projects. Poppler runs as your user. Keep it updated and open trusted files.
+| Control | Action |
+| --- | --- |
+| Mouse wheel or vertical scrollbar | Scroll across page boundaries |
+| Ctrl + wheel or the + and − buttons | Zoom around the center of the pane from 25% to 600% |
+| Shift + wheel or horizontal scrollbar | Pan when the document is wider than the pane |
+| Click the percentage | Reset to the initial fit scale |
+| Arrow buttons or Page Up / Page Down | Jump to the previous or next page |
+| Home / End | Jump to the first or last page |
+| Reload | Refresh a rebuilt document |
+
+The viewer caches the visible pages and their immediate neighbors. It renders each page with a 2400-pixel limit on the long edge. It does not support text selection, search, password prompts, automatic refresh or remote projects. Poppler runs as your user. Keep it updated and open trusted files.
 
 ## Verify the viewer
 
 ```sh
 cargo check --locked -p image_viewer
-cargo test --locked -p image_viewer pdf::poppler
+cargo test --locked -p image_viewer pdf::
 ```
 
-To test only the renderer with Rust and Poppler, without building Zed, run the following from the repository root.
+To test the layout and renderer with Rust and Poppler, without building Zed, run the following from the repository root.
 
 ```sh
 mkdir -p target
+rustc --edition=2024 --test crates/image_viewer/src/pdf/layout.rs -o target/test-layout
+target/test-layout
 rustc --edition=2024 --test crates/image_viewer/src/pdf/poppler.rs -o target/test-pdf
 target/test-pdf
 ```

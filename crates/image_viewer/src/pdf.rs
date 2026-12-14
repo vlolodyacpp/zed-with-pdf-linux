@@ -1,11 +1,15 @@
+mod layout;
 mod poppler;
 
+use layout::{Axis, DocumentLayout};
+
 use gpui::{
-    Entity, EventEmitter, FocusHandle, Focusable, Image, ImageFormat, ObjectFit, Render, Task, img,
+    Bounds, Entity, EventEmitter, FocusHandle, Focusable, Image, ImageFormat, ObjectFit, Point,
+    Render, ScrollEvent, Task, canvas, img, point,
 };
 use project::{Project, ProjectEntryId, ProjectPath};
-use std::{path::PathBuf, sync::Arc};
-use ui::prelude::*;
+use std::{cell::Cell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
+use ui::{ScrollAxes, ScrollableHandle, Scrollbars, WithScrollbar, prelude::*};
 use workspace::{
     Pane, WorkspaceId,
     item::{Item, ProjectItem},
@@ -51,70 +55,84 @@ impl project::ProjectItem for Document {
     }
 }
 
+#[derive(Clone, Default)]
+struct PdfScroll {
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    offset: Rc<Cell<Point<Pixels>>>,
+    limit: Rc<Cell<Point<Pixels>>>,
+}
+
+impl ScrollableHandle for PdfScroll {
+    fn viewport(&self) -> Bounds<Pixels> {
+        self.bounds.get()
+    }
+    fn offset(&self) -> Point<Pixels> {
+        self.offset.get()
+    }
+    fn max_offset(&self) -> Point<Pixels> {
+        self.limit.get()
+    }
+    fn set_offset(&self, position: Point<Pixels>) {
+        let max = self.max_offset();
+        self.offset.set(point(
+            position.x.clamp(-max.x, px(0.)),
+            position.y.clamp(-max.y, px(0.)),
+        ));
+    }
+}
+
 pub(super) struct PdfView {
     document: Entity<Document>,
     focus: FocusHandle,
-    page: u32,
-    count: Option<u32>,
-    zoom: Option<u32>,
-    image: Option<Arc<Image>>,
-    dimensions: (u32, u32),
+    page: usize,
+    zoom: f32,
+    scroll: PdfScroll,
+    horizontal: Axis,
+    vertical: Axis,
+    layout: DocumentLayout,
+    images: BTreeMap<usize, Result<Arc<Image>, String>>,
     error: Option<String>,
     loading: Option<Task<()>>,
 }
 
 impl PdfView {
-    fn new(
-        document: Entity<Document>,
-        page: u32,
-        zoom: Option<u32>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        cx.on_release(|view, cx| view.clear_image(cx)).detach();
+    fn new(document: Entity<Document>, page: usize, zoom: f32, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|view, cx| view.retain_pages(0..0, cx))
+            .detach();
         let mut view = Self {
             document,
             focus: cx.focus_handle(),
             page,
-            count: None,
             zoom,
-            image: None,
-            dimensions: (0, 0),
+            scroll: PdfScroll::default(),
+            horizontal: Axis::default(),
+            vertical: Axis::default(),
+            layout: DocumentLayout::default(),
+            images: BTreeMap::new(),
             error: None,
             loading: None,
         };
-        view.load(page, cx);
+        view.reload(cx);
         view
     }
 
-    fn clear_image(&mut self, cx: &mut App) {
-        if let Some(image) = self.image.take() {
-            image.release_asset(cx);
-        }
-    }
-
-    fn load(&mut self, page: u32, cx: &mut Context<Self>) {
-        if self.loading.is_some() {
-            return;
-        }
-        let path = self.document.read(cx).absolute.clone();
-        let count = self.count;
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.retain_pages(0..0, cx);
+        self.layout = DocumentLayout::default();
         self.error = None;
-        self.clear_image(cx);
-        let task = cx.background_spawn(async move { poppler::render(&path, page, count) });
+        self.vertical = Axis::default();
+        self.scroll.limit.set(Point::default());
+        self.scroll.set_offset(Point::default());
+        let path = self.document.read(cx).absolute.clone();
+        let task =
+            cx.background_spawn(async move { poppler::sizes(&path).map(DocumentLayout::new) });
         self.loading = Some(cx.spawn(async move |view, cx| {
             let result = task.await;
             if let Some(view) = view.upgrade() {
                 view.update(cx, |view, cx| {
                     view.loading = None;
                     match result {
-                        Ok(page) => {
-                            view.page = page.number;
-                            view.count = Some(page.count);
-                            view.dimensions = (page.width, page.height);
-                            let image = Arc::new(Image::from_bytes(ImageFormat::Png, page.png));
-                            image.claim_asset(cx);
-                            view.image = Some(image);
-                        }
+                        Ok(layout) => view.layout = layout,
                         Err(error) => view.error = Some(error),
                     }
                     cx.notify();
@@ -122,6 +140,134 @@ impl PdfView {
             }
         }));
         cx.notify();
+    }
+
+    fn retain_pages(&mut self, range: std::ops::Range<usize>, cx: &mut App) {
+        self.images.retain(|index, image| {
+            if range.contains(index) {
+                return true;
+            }
+            if let Ok(image) = image {
+                image.clone().release_asset(cx);
+            }
+            false
+        });
+    }
+
+    fn request_pages(&mut self, visible: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        let nearby =
+            visible.start.saturating_sub(1)..(visible.end + 1).min(self.layout.pages.len());
+        self.retain_pages(nearby.clone(), cx);
+        if self.loading.is_some() {
+            return;
+        }
+        let Some(index) = visible
+            .chain(nearby)
+            .find(|index| !self.images.contains_key(index))
+        else {
+            return;
+        };
+        let path = self.document.read(cx).absolute.clone();
+        let task = cx.background_spawn(async move { poppler::render(&path, index + 1) });
+        self.loading = Some(cx.spawn(async move |view, cx| {
+            let result = task.await;
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |view, cx| {
+                    view.loading = None;
+                    let image = result.map(|png| {
+                        let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+                        image.claim_asset(cx);
+                        image
+                    });
+                    view.images.insert(index, image);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    fn update_layout(&mut self) -> std::ops::Range<usize> {
+        let size = self.scroll.viewport().size;
+        let w = f32::from(size.width);
+        let h = f32::from(size.height);
+        let pages = &self.layout.pages;
+        let (Some(first), Some(last)) = (pages.first(), pages.last()) else {
+            return 0..0;
+        };
+        if w <= 0. || h <= 0. {
+            return 0..0;
+        }
+        let scale = ((w - 24.).max(1.) / self.layout.width).min((h - 24.).max(1.) / first.height)
+            * self.zoom;
+        let offset = self.scroll.offset();
+        let (x, y) = if self.vertical.scale > 0. {
+            (
+                self.horizontal.center(offset.x.into()),
+                self.vertical.center(offset.y.into()),
+            )
+        } else {
+            (
+                self.layout.width / 2.,
+                pages
+                    .get(self.page.saturating_sub(1))
+                    .unwrap_or(last)
+                    .middle(),
+            )
+        };
+        self.horizontal = Axis::new(
+            self.layout.width,
+            self.layout.width,
+            self.layout.width,
+            w,
+            scale,
+        );
+        self.vertical = Axis::new(last.top + last.height, first.height, last.height, h, scale);
+        self.scroll
+            .limit
+            .set(point(px(self.horizontal.extent), px(self.vertical.extent)));
+        self.scroll.set_offset(point(
+            px(self.horizontal.offset(x)),
+            px(self.vertical.offset(y)),
+        ));
+        let top = (-f32::from(self.scroll.offset().y) - self.vertical.padding) / scale;
+        self.page = self.layout.page_at(top + h / (2. * scale)) + 1;
+        self.layout.visible(top, h / scale)
+    }
+
+    fn go_to(&mut self, number: usize, cx: &mut Context<Self>) {
+        if self.vertical.scale == 0. {
+            return;
+        }
+        if let Some(page) = self.layout.pages.get(number.saturating_sub(1)) {
+            let target = page.top
+                + (page.height / 2.)
+                    .min((self.vertical.viewport / 2. - 10.).max(0.) / self.vertical.scale);
+            self.scroll.set_offset(point(
+                self.scroll.offset().x,
+                px(self.vertical.offset(target)),
+            ));
+            cx.notify();
+        }
+    }
+
+    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.zoom = zoom.clamp(0.25, 6.);
+        cx.notify();
+    }
+
+    fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let mut delta = event.delta.pixel_delta(px(48.));
+        if event.modifiers.control {
+            let steps = (f32::from(delta.y) / 48.).clamp(-4., 4.);
+            self.set_zoom(self.zoom * 1.15_f32.powf(steps), cx);
+        } else {
+            if event.modifiers.shift && delta.x == px(0.) {
+                delta = point(delta.y, px(0.));
+            }
+            self.scroll.set_offset(self.scroll.offset() + delta);
+            cx.notify();
+        }
+        cx.stop_propagation();
     }
 }
 
@@ -178,109 +324,125 @@ impl ProjectItem for PdfView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(item, 1, None, cx)
+        Self::new(item, 1, 1., cx)
     }
 }
 
 impl Render for PdfView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.loading.is_some();
-        let pages = self.count.map_or_else(
-            || "PDF".to_owned(),
-            |count| format!("{} / {count}", self.page),
-        );
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = self.update_layout();
+        if !visible.is_empty() {
+            self.request_pages(visible.clone(), cx);
+        }
+        let count = self.layout.pages.len();
         let toolbar = h_flex()
             .flex_none()
             .gap_1()
             .p_1()
             .flex_wrap()
-            .child(
-                Button::new("prev", "‹")
-                    .disabled(busy || self.page <= 1)
-                    .on_click(
-                        cx.listener(|view, _, _, cx| view.load(view.page.saturating_sub(1), cx)),
-                    ),
-            )
-            .child(Label::new(pages))
+            .child(Button::new("prev", "‹").disabled(self.page <= 1).on_click(
+                cx.listener(|view, _, _, cx| view.go_to(view.page.saturating_sub(1), cx)),
+            ))
+            .child(Label::new(if count == 0 {
+                "PDF".to_owned()
+            } else {
+                format!("{} / {count}", self.page)
+            }))
             .child(
                 Button::new("next", "›")
-                    .disabled(busy || self.page >= self.count.unwrap_or(1))
-                    .on_click(
-                        cx.listener(|view, _, _, cx| view.load(view.page.saturating_add(1), cx)),
-                    ),
+                    .disabled(self.page >= count)
+                    .on_click(cx.listener(|view, _, _, cx| view.go_to(view.page + 1, cx))),
             )
             .child(
                 Button::new("out", "−")
-                    .disabled(self.zoom == Some(25))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.zoom = Some((view.zoom.unwrap_or(100) - 25).max(25));
-                        cx.notify();
-                    })),
+                    .disabled(self.zoom <= 0.25)
+                    .on_click(cx.listener(|view, _, _, cx| view.set_zoom(view.zoom / 1.15, cx))),
             )
             .child(
-                Button::new(
-                    "fit",
-                    self.zoom
-                        .map_or_else(|| "Fit".to_owned(), |zoom| format!("{zoom}%")),
-                )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.zoom = None;
-                    cx.notify();
-                })),
+                Button::new("fit", format!("{:.0}%", self.zoom * 100.))
+                    .on_click(cx.listener(|view, _, _, cx| view.set_zoom(1., cx))),
             )
             .child(
                 Button::new("in", "+")
-                    .disabled(self.zoom == Some(300))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.zoom = Some((view.zoom.unwrap_or(100) + 25).min(300));
-                        cx.notify();
-                    })),
+                    .disabled(self.zoom >= 6.)
+                    .on_click(cx.listener(|view, _, _, cx| view.set_zoom(view.zoom * 1.15, cx))),
             )
             .child(
                 Button::new("reload", "Reload")
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.count = None;
-                        view.load(view.page, cx);
-                    })),
+                    .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
             );
-        let content = if let Some(image) = &self.image {
-            let image = img(image.clone())
-                .object_fit(ObjectFit::Contain)
-                .flex_none();
-            if let Some(zoom) = self.zoom {
-                let scale = zoom as f32 / 200.;
-                div()
-                    .id(("pdf-page", self.page as usize))
-                    .size_full()
-                    .overflow_scroll()
-                    .child(
-                        image
-                            .w(px(self.dimensions.0 as f32 * scale))
-                            .h(px(self.dimensions.1 as f32 * scale)),
-                    )
-                    .into_any_element()
-            } else {
-                image.size_full().into_any_element()
-            }
-        } else {
-            Label::new(
-                self.error
-                    .clone()
-                    .unwrap_or_else(|| "Loading PDF…".to_owned()),
-            )
-            .into_any_element()
-        };
+        let bounds = self.scroll.bounds.clone();
+        let id = cx.entity_id();
+        let mut content = div()
+            .id("pdf-document")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .on_scroll(cx.listener(Self::wheel))
+            .child(
+                canvas(
+                    move |rect, _, cx| {
+                        if bounds.replace(rect) != rect {
+                            cx.notify(id);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        if count == 0 {
+            content = content.child(Label::new(
+                self.error.clone().unwrap_or_else(|| "Loading PDF…".into()),
+            ));
+        }
+        let offset = self.scroll.offset();
+        for index in visible {
+            let Some(page) = self.layout.pages.get(index) else {
+                continue;
+            };
+            let scale = self.vertical.scale;
+            let left = self.horizontal.padding + (self.layout.width - page.width) * scale / 2.;
+            let top = self.vertical.padding + page.top * scale;
+            let sheet = div()
+                .absolute()
+                .left(offset.x + px(left))
+                .top(offset.y + px(top))
+                .w(px(page.width * scale))
+                .h(px(page.height * scale))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(cx.theme().colors().elevated_surface_background);
+            content = content.child(match self.images.get(&index) {
+                Some(Ok(image)) => sheet.child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+                Some(Err(error)) => sheet.child(Label::new(error.clone())),
+                None => sheet.child(Label::new(format!("Loading page {}…", index + 1))),
+            });
+        }
+        let content = content.custom_scrollbars(
+            Scrollbars::always_visible(ScrollAxes::Both)
+                .id("pdf-scrollbars")
+                .with_track_along(ScrollAxes::Both, cx.theme().colors().surface_background)
+                .tracked_scroll_handle(&self.scroll)
+                .tracked_entity(id),
+            window,
+            cx,
+        );
         v_flex()
             .size_full()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers.modified() {
+            .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() || count == 0 {
                     return;
                 }
-                let Some(count) = view.count else {
-                    return;
-                };
                 let page = match event.keystroke.key.as_str() {
                     "pageup" if view.page > 1 => view.page - 1,
                     "pagedown" if view.page < count => view.page + 1,
@@ -289,18 +451,9 @@ impl Render for PdfView {
                     _ => return,
                 };
                 cx.stop_propagation();
-                if page != view.page {
-                    view.load(page, cx);
-                }
+                view.go_to(page, cx);
             }))
             .child(toolbar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(content),
-            )
+            .child(content)
     }
 }
