@@ -1,0 +1,80 @@
+{
+  "input_sha256": "1dd1f12b3dcb0894481708881ed8d052c769f3820c06839c702c8cfad973d7d3",
+  "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "poppler": "pdftotext version 26.01.0",
+  "revisions": {
+    "before": "cf5e8764c3cdcefb7669de71699a4129137ca95b",
+    "after": "76fc5412f72f87aa7325c6d87d49030b2fc3c3c2"
+  },
+  "repetitions": 20,
+  "page_calls": 1000,
+  "query": "e",
+  "runs": [
+    {
+      "version": "before",
+      "peak_kib": 38240,
+      "highlight_us": 92608
+    },
+    {
+      "version": "after",
+      "peak_kib": 18804,
+      "highlight_us": 17693
+    },
+    {
+      "version": "after",
+      "peak_kib": 18808,
+      "highlight_us": 18376
+    },
+    {
+      "version": "before",
+      "peak_kib": 38048,
+      "highlight_us": 94311
+    },
+    {
+      "version": "before",
+      "peak_kib": 38136,
+      "highlight_us": 93514
+    },
+    {
+      "version": "after",
+      "peak_kib": 18828,
+      "highlight_us": 16624
+    },
+    {
+      "version": "after",
+      "peak_kib": 18784,
+      "highlight_us": 21646
+    },
+    {
+      "version": "before",
+      "peak_kib": 38308,
+      "highlight_us": 97717
+    },
+    {
+      "version": "before",
+      "peak_kib": 38052,
+      "highlight_us": 96283
+    },
+    {
+      "version": "after",
+      "peak_kib": 18876,
+      "highlight_us": 16893
+    }
+  ],
+  "verified": {
+    "pages": 760,
+    "matches": 134540,
+    "boxes": 177118,
+    "output_sha256": "a46a017ea4480fa5a0dc418537a2511fc3142e5005d3af48f4c462990e1777b5"
+  },
+  "medians": {
+    "before": {
+      "peak_kib": 38136,
+      "highlight_us": 94311
+    },
+    "after": {
+      "peak_kib": 18808,
+      "highlight_us": 17693
+    }
+  }
+}
