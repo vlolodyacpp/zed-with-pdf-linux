@@ -143,13 +143,3 @@ mod tests {
         std::fs::remove_dir(dir).map_err(|error| error.to_string())
     }
 }
-
-pub fn text(path: &Path) -> Result<Vec<u8>, String> {
-    run(
-        Command::new("/usr/bin/pdftotext")
-            .args(["-tsv", "-cropbox", "-r", "72", "-enc", "UTF-8"])
-            .arg(path)
-            .arg("-"),
-        path,
-    )
-}

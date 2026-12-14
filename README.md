@@ -2,7 +2,7 @@
 
 This unofficial [Zed](https://github.com/zed-industries/zed) fork adds a read-only PDF tab for local Linux projects. It uses the system Poppler tools. The upstream download links below install standard Zed without these changes.
 
-**Experimental source build.** On Fedora 44 x86_64, the renderer test, module check and full development build passed. Opening a 38-page PDF in an isolated Zed profile triggered rendering of the first two pages. Visual verification and interactive testing are still pending.
+**Experimental source build.** The development build and all 16 image viewer tests passed on Fedora 44 x86_64. A GPUI test simulates selecting Cyrillic text with the mouse, copying with Ctrl + C and navigating search results across pages. Manual UI verification is still pending.
 
 ## Build and run
 
@@ -40,7 +40,7 @@ cargo check --locked -p image_viewer
 cargo test --locked -p image_viewer pdf::
 ```
 
-To test the layout and renderer with Rust and Poppler, without building Zed, run the following from the repository root.
+To test the layout, text parsing and renderer with Rust and Poppler, without building Zed, run the following from the repository root.
 
 ```sh
 mkdir -p target

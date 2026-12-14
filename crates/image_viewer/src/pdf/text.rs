@@ -1,4 +1,9 @@
-use std::ops::Range;
+use std::{
+    io::{BufRead, BufReader},
+    ops::Range,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -29,10 +34,46 @@ pub struct TextLayer {
 }
 
 impl TextLayer {
+    pub fn load(path: &Path, page_count: usize) -> Result<Self, String> {
+        let mut child = Command::new("/usr/bin/pdftotext")
+            .env("LC_ALL", "C")
+            .args(["-tsv", "-cropbox", "-r", "72", "-enc", "UTF-8"])
+            .arg(path)
+            .arg("-")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("Cannot start pdftotext. Install poppler-utils. {error}"))?;
+        // Drop the pipe before waiting even if a read failed, so Poppler cannot block writing to it.
+        let result = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Missing pdftotext output".to_owned())
+            .and_then(|pipe| {
+                Self::read(BufReader::new(pipe), page_count).map_err(|error| error.to_string())
+            });
+        let status = child.wait().map_err(|error| error.to_string())?;
+        if !status.success() {
+            return Err(format!("Text extraction failed ({status})"));
+        }
+        result
+    }
+
+    #[cfg(test)]
     pub fn parse(tsv: &str, page_count: usize) -> Self {
+        Self::read(tsv.as_bytes(), page_count).expect("read TSV fixture")
+    }
+
+    fn read(mut reader: impl BufRead, page_count: usize) -> std::io::Result<Self> {
         let mut layer = Self::default();
         let mut new_line = true;
-        for row in tsv.lines() {
+        let mut buffer = String::new();
+        loop {
+            buffer.clear();
+            if reader.read_line(&mut buffer)? == 0 {
+                break;
+            }
+            let row = buffer.trim_end_matches(['\n', '\r']);
             let mut fields = row.splitn(12, '\t');
             match fields.next() {
                 Some("4") => {
@@ -88,7 +129,7 @@ impl TextLayer {
                 },
             });
         }
-        layer
+        Ok(layer)
     }
 
     pub fn page_range(&self, page: usize) -> Option<Range<usize>> {
@@ -150,6 +191,9 @@ impl TextLayer {
                 let to = range.end.min(word.bytes.end);
                 if from >= to {
                     return None;
+                }
+                if from == word.bytes.start && to == word.bytes.end {
+                    return Some((word.page, word.bounds));
                 }
                 let unit = word.bounds.width / text.chars().count() as f32;
                 Some((
