@@ -2,7 +2,7 @@
 
 This unofficial [Zed](https://github.com/zed-industries/zed) fork adds a read-only PDF tab for local Linux projects. It uses the system Poppler tools. The upstream download links below install standard Zed without these changes.
 
-**Experimental source build.** The Poppler renderer has a standalone test. The full editor integration still needs build and UI verification.
+**Experimental source build.** On Fedora 44 x86_64, the renderer test, module check and full development build passed. Opening a 38-page PDF in an isolated Zed profile launched both Poppler tools. Visual verification and interactive testing are still pending.
 
 ## Build and run
 
