@@ -1,3 +1,40 @@
+# Zed with PDF for Linux
+
+This unofficial [Zed](https://github.com/zed-industries/zed) fork adds a read-only PDF tab for local Linux projects. It uses the system Poppler tools. The upstream download links below install standard Zed without these changes.
+
+**Experimental source build.** The Poppler renderer has a standalone test. The full editor integration still needs build and UI verification.
+
+## Build and run
+
+Install Rust via rustup and follow the [Zed Linux build guide](docs/src/development/linux.md) for system dependencies. Install `poppler-utils` on Fedora, Debian or Ubuntu, or `poppler` on Arch. The viewer expects `/usr/bin/pdfinfo` and `/usr/bin/pdftocairo`.
+
+```sh
+git clone --depth 1 https://github.com/vlolodyacpp/zed-with-pdf-linux.git
+cd zed-with-pdf-linux
+cargo run --locked -p zed -- /absolute/path/to/document.pdf
+```
+
+Open a local PDF from the project panel or file finder. Use the arrows or Page Up and Page Down to turn pages. Home and End jump to the first and last pages. Use + and − to zoom, click the percentage to fit the page, and click Reload after rebuilding a document. Split the pane to keep a PDF beside your code.
+
+The viewer renders one page at a time with a 2400-pixel limit on the long edge. It does not support text selection, search, password prompts, automatic refresh or remote projects. Poppler runs as your user. Keep it updated and open trusted files.
+
+## Verify the viewer
+
+```sh
+cargo check --locked -p image_viewer
+cargo test --locked -p image_viewer pdf::poppler
+```
+
+To test only the renderer with Rust and Poppler, without building Zed, run the following from the repository root.
+
+```sh
+mkdir -p target
+rustc --edition=2024 --test crates/image_viewer/src/pdf/poppler.rs -o target/test-pdf
+target/test-pdf
+```
+
+---
+
 # Zed
 
 [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
