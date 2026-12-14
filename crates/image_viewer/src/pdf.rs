@@ -1,5 +1,11 @@
 mod layout;
 mod poppler;
+mod search;
+mod text;
+
+use gpui::{ClipboardItem, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, rgba, size};
+use search::TextState;
+use workspace::searchable::SearchableItemHandle;
 
 use layout::{Axis, DocumentLayout};
 
@@ -90,6 +96,7 @@ pub(super) struct PdfView {
     horizontal: Axis,
     vertical: Axis,
     layout: DocumentLayout,
+    text: TextState,
     images: BTreeMap<usize, Result<Arc<Image>, String>>,
     error: Option<String>,
     loading: Option<Task<()>>,
@@ -108,6 +115,7 @@ impl PdfView {
             horizontal: Axis::default(),
             vertical: Axis::default(),
             layout: DocumentLayout::default(),
+            text: TextState::default(),
             images: BTreeMap::new(),
             error: None,
             loading: None,
@@ -119,6 +127,8 @@ impl PdfView {
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.retain_pages(0..0, cx);
         self.layout = DocumentLayout::default();
+        self.text = TextState::default();
+        cx.emit(workspace::searchable::SearchEvent::MatchesInvalidated);
         self.error = None;
         self.vertical = Axis::default();
         self.scroll.limit.set(Point::default());
@@ -132,7 +142,10 @@ impl PdfView {
                 view.update(cx, |view, cx| {
                     view.loading = None;
                     match result {
-                        Ok(layout) => view.layout = layout,
+                        Ok(layout) => {
+                            view.layout = layout;
+                            view.load_text(cx);
+                        }
                         Err(error) => view.error = Some(error),
                     }
                     cx.notify();
@@ -255,6 +268,61 @@ impl PdfView {
         cx.notify();
     }
 
+    fn text_hit(&self, position: Point<Pixels>, clicks: usize) -> Option<std::ops::Range<usize>> {
+        let scale = self.vertical.scale;
+        if scale <= 0. {
+            return None;
+        }
+        let local = position - self.scroll.viewport().origin - self.scroll.offset();
+        let y = (f32::from(local.y) - self.vertical.padding) / scale;
+        let index = self.layout.page_at(y);
+        let page = self.layout.pages.get(index)?;
+        let x = (f32::from(local.x) - self.horizontal.padding) / scale
+            - (self.layout.width - page.width) / 2.;
+        self.text.layer.hit(index, x, y - page.top, clicks)
+    }
+
+    fn begin_selection(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        self.text.anchor = self.text_hit(event.position, event.click_count);
+        self.text.selection = self.text.anchor.clone().unwrap_or_default();
+        cx.notify();
+    }
+
+    fn extend_selection(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.text.anchor = None;
+            return;
+        }
+        let Some(anchor) = &self.text.anchor else {
+            return;
+        };
+        let Some(hit) = self.text_hit(event.position, 1) else {
+            return;
+        };
+        let range = anchor.start.min(hit.start)..anchor.end.max(hit.end);
+        if range != self.text.selection {
+            self.text.selection = range;
+            cx.notify();
+        }
+    }
+
+    fn end_selection(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.text.anchor = None;
+    }
+
+    fn copy_text(&self, cx: &mut App) {
+        let selected = self.text.selected();
+        if !selected.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+        }
+    }
+
     fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let mut delta = event.delta.pixel_delta(px(48.));
         if event.modifiers.control {
@@ -299,6 +367,13 @@ impl Item for PdfView {
         callback: &mut dyn FnMut(gpui::EntityId, &dyn project::ProjectItem),
     ) {
         callback(self.document.entity_id(), self.document.read(cx));
+    }
+    fn as_searchable(
+        &self,
+        handle: &Entity<Self>,
+        _: &App,
+    ) -> Option<Box<dyn SearchableItemHandle>> {
+        Some(Box::new(handle.clone()))
     }
     fn can_split(&self) -> bool {
         true
@@ -371,6 +446,31 @@ impl Render for PdfView {
                 Button::new("reload", "Reload")
                     .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
             );
+        let toolbar = if count == 0 {
+            toolbar
+        } else if self.text.loading.is_some() {
+            toolbar.child(Label::new("Reading text…"))
+        } else if let Some(error) = &self.text.error {
+            toolbar.child(Label::new(error.clone()))
+        } else if self.text.layer.source.is_empty() {
+            toolbar.child(Label::new("No text layer"))
+        } else {
+            toolbar
+                .child(Button::new("find-pdf", "Find").on_click(cx.listener(
+                    |view, _, window, cx| {
+                        view.focus.focus(window, cx);
+                        match cx.build_action("buffer_search::Deploy", None) {
+                            Ok(action) => window.dispatch_action(action, cx),
+                            Err(error) => log::error!("Unable to open PDF search: {error}"),
+                        }
+                    },
+                )))
+                .child(
+                    Button::new("copy-pdf", "Copy")
+                        .disabled(self.text.selection.is_empty())
+                        .on_click(cx.listener(|view, _, _, cx| view.copy_text(cx))),
+                )
+        };
         let bounds = self.scroll.bounds.clone();
         let id = cx.entity_id();
         let mut content = div()
@@ -381,6 +481,9 @@ impl Render for PdfView {
             .w_full()
             .overflow_hidden()
             .on_scroll(cx.listener(Self::wheel))
+            .on_mouse_move(cx.listener(Self::extend_selection))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_selection))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_selection))
             .child(
                 canvas(
                     move |rect, _, cx| {
@@ -406,7 +509,12 @@ impl Render for PdfView {
             let scale = self.vertical.scale;
             let left = self.horizontal.padding + (self.layout.width - page.width) * scale / 2.;
             let top = self.vertical.padding + page.top * scale;
+            let highlights = self.text.highlights(index);
             let sheet = div()
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::begin_selection))
+                .when(self.text.layer.page_range(index).is_some(), |sheet| {
+                    sheet.cursor_text()
+                })
                 .absolute()
                 .left(offset.x + px(left))
                 .top(offset.y + px(top))
@@ -418,11 +526,39 @@ impl Render for PdfView {
                 .justify_center()
                 .bg(cx.theme().colors().elevated_surface_background);
             content = content.child(match self.images.get(&index) {
-                Some(Ok(image)) => sheet.child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
+                Some(Ok(image)) => sheet
+                    .child(
+                        img(image.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .when(!highlights.is_empty(), |sheet| {
+                        sheet.child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, _| {
+                                    for (rect, color) in highlights {
+                                        let origin = bounds.origin
+                                            + point(px(rect.left * scale), px(rect.top * scale));
+                                        window.paint_quad(gpui::fill(
+                                            Bounds::new(
+                                                origin,
+                                                size(
+                                                    px(rect.width * scale),
+                                                    px(rect.height * scale),
+                                                ),
+                                            ),
+                                            rgba(color),
+                                        ));
+                                    }
+                                },
+                            )
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .size_full(),
+                        )
+                    }),
                 Some(Err(error)) => sheet.child(Label::new(error.clone())),
                 None => sheet.child(Label::new(format!("Loading page {}…", index + 1))),
             });
@@ -439,11 +575,23 @@ impl Render for PdfView {
         v_flex()
             .size_full()
             .track_focus(&self.focus)
+            .key_context("PdfView")
+            .on_action(cx.listener(|view, _: &editor::actions::Copy, _, cx| view.copy_text(cx)))
+            .on_action(cx.listener(|view, _: &editor::actions::SelectAll, _, cx| {
+                view.text.selection = 0..view.text.layer.source.len();
+                cx.notify();
+            }))
             .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.modifiers.modified() || count == 0 {
                     return;
                 }
                 let page = match event.keystroke.key.as_str() {
+                    "escape" if !view.text.selection.is_empty() => {
+                        view.text.selection = 0..0;
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     "pageup" if view.page > 1 => view.page - 1,
                     "pagedown" if view.page < count => view.page + 1,
                     "home" => 1,

@@ -6,7 +6,7 @@ This unofficial [Zed](https://github.com/zed-industries/zed) fork adds a read-on
 
 ## Build and run
 
-Install Rust via rustup and follow the [Zed Linux build guide](docs/src/development/linux.md) for system dependencies. Install `poppler-utils` on Fedora, Debian or Ubuntu, or `poppler` on Arch. The viewer expects `/usr/bin/pdfinfo` and `/usr/bin/pdftocairo`.
+Install Rust via rustup and follow the [Zed Linux build guide](docs/src/development/linux.md) for system dependencies. Install `poppler-utils` on Fedora, Debian or Ubuntu, or `poppler` on Arch. The viewer uses `pdfinfo`, `pdftocairo` and `pdftotext` (with TSV support) in `/usr/bin`.
 
 ```sh
 git clone --depth 1 https://github.com/vlolodyacpp/zed-with-pdf-linux.git
@@ -24,9 +24,14 @@ Open a local PDF from the project panel or file finder. Scroll continuously thro
 | Click the percentage | Reset to the initial fit scale |
 | Arrow buttons or Page Up / Page Down | Jump to the previous or next page |
 | Home / End | Jump to the first or last page |
+| Ctrl + F or Find | Search using Zed’s search bar, including case, whole words and regular expressions |
+| Enter / Shift + Enter in search | Go to the next or previous match |
+| Drag / double-click / triple-click | Select text, a word or a line |
+| Ctrl + C or Copy | Copy the selection as plain text |
+| Ctrl + A / Escape | Select all text or clear the selection |
 | Reload | Refresh a rebuilt document |
 
-The viewer caches the visible pages and their immediate neighbors. It renders each page with a 2400-pixel limit on the long edge. It does not support text selection, search, password prompts, automatic refresh or remote projects. Poppler runs as your user. Keep it updated and open trusted files.
+The viewer caches the visible pages and their immediate neighbors. It renders each page with a 2400-pixel limit on the long edge. Search and selection use the PDF text layer. Scanned images without embedded text require OCR first. Poppler supplies word boxes, so selection within a word is approximate. Reading order and spacing may differ in complex layouts. Password prompts, automatic refresh and remote projects are unsupported. Poppler runs as your user. Keep it updated and open trusted files.
 
 ## Verify the viewer
 
@@ -41,6 +46,8 @@ To test the layout and renderer with Rust and Poppler, without building Zed, run
 mkdir -p target
 rustc --edition=2024 --test crates/image_viewer/src/pdf/layout.rs -o target/test-layout
 target/test-layout
+rustc --edition=2024 --test crates/image_viewer/src/pdf/text.rs -o target/test-text
+target/test-text
 rustc --edition=2024 --test crates/image_viewer/src/pdf/poppler.rs -o target/test-pdf
 target/test-pdf
 ```

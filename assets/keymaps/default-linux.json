@@ -1407,6 +1407,17 @@
     },
   },
   {
+    "context": "PdfView",
+    "bindings": {
+      "ctrl-f": "buffer_search::Deploy",
+      "find": "buffer_search::Deploy",
+      "ctrl-c": "editor::Copy",
+      "ctrl-insert": "editor::Copy",
+      "copy": "editor::Copy",
+      "ctrl-a": "editor::SelectAll",
+    },
+  },
+  {
     "context": "MarkdownPreview",
     "bindings": {
       "pageup": "markdown::ScrollPageUp",
