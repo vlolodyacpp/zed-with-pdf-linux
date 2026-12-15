@@ -21,6 +21,43 @@ impl QuickActionBar {
         let active_item = self.active_item.as_ref()?;
         let editor = active_item.act_as::<Editor>(cx);
 
+        #[cfg(target_os = "linux")]
+        if let Some(editor) = &editor
+            && image_viewer::is_latex_file(editor, cx)
+        {
+            let editor = editor.clone();
+            let workspace = self.workspace.clone();
+            let item = active_item.boxed_clone();
+            return Some(
+                Button::new("open-latex-preview", "LaTeX Preview")
+                    .start_icon(Icon::new(IconName::Eye).size(IconSize::Small))
+                    .style(ButtonStyle::Subtle)
+                    .tooltip(|_, cx| {
+                        Tooltip::for_action(
+                            "Open LaTeX Preview to the Side",
+                            &image_viewer::OpenLatexPreviewToTheSide,
+                            cx,
+                        )
+                    })
+                    .on_click(move |_, window, cx| {
+                        if let Some(workspace) = workspace.upgrade() {
+                            workspace.update(cx, |workspace, cx| {
+                                if let Some(pane) = workspace.pane_for(item.as_ref()) {
+                                    image_viewer::open_latex_preview_to_the_side(
+                                        workspace,
+                                        editor.clone(),
+                                        pane,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+        }
+
         let preview_target = if let Some(editor) = &editor
             && MarkdownPreviewView::is_markdown_file(editor, cx)
         {

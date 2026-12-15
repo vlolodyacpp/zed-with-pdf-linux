@@ -62,7 +62,7 @@ RUSTUP_TOOLCHAIN=stable python3 script/pdf-linux/benchmark.py /usr/share/doc/bzi
 
 ## LaTeX Live Preview
 
-Open a local `.tex` file in a trusted workspace. Press **Ctrl+K**, then **V**, or run **LaTeX: Open Preview To The Side** from the command palette. Keep editing on the left while the PDF updates on the right after a short pause. The preview includes unsaved edits to open source files.
+Open a local `.tex` file in a trusted workspace. Click **LaTeX Preview** in the editor toolbar or press **Ctrl+K**, then **V**. Keep editing on the left while the PDF updates on the right after a short pause. The preview includes unsaved edits to open source files.
 
 Open the project folder for multi-file documents. The preview recognizes `% !TeX root = ../main.tex`, standalone documents and the closest `main.tex` in the project. Run **LaTeX: Choose Main File** to select a different entry point.
 

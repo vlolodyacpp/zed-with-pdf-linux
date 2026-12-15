@@ -97,9 +97,17 @@ fn document_root(source: &Path, text: &str, boundary: &Path) -> Option<PathBuf> 
         .or_else(|| Some(source.to_owned()))
 }
 
+pub fn is_latex_file(editor: &Entity<Editor>, cx: &App) -> bool {
+    editor.read(cx).active_buffer(cx).is_some_and(|buffer| {
+        buffer
+            .read(cx)
+            .file()
+            .is_some_and(|file| file.is_local() && is_tex(&file.full_path(cx)))
+    })
+}
+
 fn open(workspace: &mut Workspace, choose: bool, window: &mut Window, cx: &mut Context<Workspace>) {
-    let project = workspace.project().clone();
-    if !project.read(cx).is_local() {
+    if !workspace.project().read(cx).is_local() {
         message(workspace, "LaTeX preview requires a local project.", cx);
         return;
     }
@@ -107,52 +115,61 @@ fn open(workspace: &mut Workspace, choose: bool, window: &mut Window, cx: &mut C
         return;
     };
     let editor = item.act_as::<Editor>(cx);
-    let source = editor
-        .as_ref()
-        .and_then(|editor| editor.read(cx).active_buffer(cx))
-        .and_then(|buffer| {
-            let buffer = buffer.read(cx);
-            let file = buffer.file()?;
-            let absolute = file.file_system_abs_path(cx)?;
-            let path = ProjectPath::from_file(file.as_ref(), cx);
-            is_tex(&absolute).then(|| (path, absolute, buffer.snapshot().text()))
-        });
-    if !choose {
-        let Some((path, absolute, text)) = source else {
-            message(
-                workspace,
-                "Open a .tex file from your project to start a LaTeX preview.",
-                cx,
-            );
-            return;
-        };
-        if let Some(boundary) = directory(&project, &path, cx) {
-            let weak_editor = editor.as_ref().map(Entity::downgrade);
-            let original_pane = workspace
-                .pane_for_item_id(item.item_id())
-                .map(|pane| pane.downgrade());
-            let root =
-                cx.background_spawn(async move { document_root(&absolute, &text, &boundary) });
-            cx.spawn_in(window, async move |workspace, cx| {
-                let root = root.await;
-                workspace
-                    .update_in(cx, |workspace, window, cx| {
-                        if let Some(root) = root {
-                            show(workspace, root, weak_editor, original_pane, window, cx);
-                        } else {
-                            choose_file(weak_editor, original_pane, window, cx);
-                        }
-                    })
-                    .log_err();
-            })
-            .detach();
-        }
-    } else {
-        let origin = workspace
-            .pane_for_item_id(item.item_id())
-            .map(|pane| pane.downgrade());
-        choose_file(editor.as_ref().map(Entity::downgrade), origin, window, cx);
+    let origin = workspace.pane_for_item_id(item.item_id());
+    if choose {
+        choose_file(
+            editor.as_ref().map(Entity::downgrade),
+            origin.as_ref().map(Entity::downgrade),
+            window,
+            cx,
+        );
+    } else if let (Some(editor), Some(origin)) = (editor, origin) {
+        open_preview_to_the_side(workspace, editor, origin, window, cx);
     }
+}
+
+pub fn open_preview_to_the_side(
+    workspace: &mut Workspace,
+    editor: Entity<Editor>,
+    origin: Entity<Pane>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let source = editor.read(cx).active_buffer(cx).and_then(|buffer| {
+        let buffer = buffer.read(cx);
+        let file = buffer.file()?;
+        let absolute = file.file_system_abs_path(cx)?;
+        let path = ProjectPath::from_file(file.as_ref(), cx);
+        is_tex(&absolute).then(|| (path, absolute, buffer.snapshot().text()))
+    });
+    let Some((path, absolute, text)) = source else {
+        message(
+            workspace,
+            "Open a .tex file from your project to start a LaTeX preview.",
+            cx,
+        );
+        return;
+    };
+    let Some(boundary) = directory(&project, &path, cx) else {
+        return;
+    };
+    let weak_editor = Some(editor.downgrade());
+    let original_pane = Some(origin.downgrade());
+    let root = cx.background_spawn(async move { document_root(&absolute, &text, &boundary) });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let root = root.await;
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                if let Some(root) = root {
+                    show(workspace, root, weak_editor, original_pane, window, cx);
+                } else {
+                    choose_file(weak_editor, original_pane, window, cx);
+                }
+            })
+            .log_err();
+    })
+    .detach();
 }
 
 fn choose_file(

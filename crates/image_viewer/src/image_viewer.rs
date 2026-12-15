@@ -3,6 +3,12 @@ mod image_viewer_settings;
 #[cfg(target_os = "linux")]
 mod pdf;
 
+#[cfg(target_os = "linux")]
+pub use pdf::latex::{
+    OpenPreviewToTheSide as OpenLatexPreviewToTheSide, is_latex_file,
+    open_preview_to_the_side as open_latex_preview_to_the_side,
+};
+
 use std::{path::Path, sync::Arc};
 
 use anyhow::Context as _;
