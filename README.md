@@ -1,6 +1,3 @@
-> [!IMPORTANT]
-> Remove this line to confirm you've reviewed this PR before submitting.
-
 # Zed PDF for Linux
 
 Open a PDF next to your code, search with **Ctrl + F**, and copy text without leaving Zed. This unofficial fork of [Zed](https://github.com/zed-industries/zed) adds a read-only viewer for local PDF files.
