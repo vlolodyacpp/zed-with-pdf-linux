@@ -1,7 +1,7 @@
 mod build;
 
 use super::{Document, DocumentLayout, PdfSource, PdfView, poppler};
-use build::{Diagnostic, Engine, Input, Output};
+use build::{Diagnostic, Engine, Input, Output, PageUpdate};
 use editor::Editor;
 use gpui::{
     App, Context, Entity, Focusable, PathPromptOptions, Subscription, Task, WeakEntity, Window,
@@ -386,17 +386,22 @@ impl PdfView {
                     return;
                 };
                 if let project::Event::WorktreeUpdatedEntries(worktree_id, entries) = event
-                    && entries.iter().any(|(path, _, _)| {
-                        project
-                            .read(cx)
-                            .absolute_path(
-                                &ProjectPath {
-                                    worktree_id: *worktree_id,
-                                    path: path.clone(),
-                                },
-                                cx,
-                            )
-                            .is_some_and(|path| preview.depends_on(&path))
+                    && entries.iter().any(|(path, _, change)| {
+                        let project = project.read(cx);
+                        let path = ProjectPath {
+                            worktree_id: *worktree_id,
+                            path: path.clone(),
+                        };
+                        // Open source buffers already report edits and reloads.
+                        project.absolute_path(&path, cx).is_some_and(|absolute| {
+                            preview.depends_on(&absolute)
+                                && (!is_source(&absolute)
+                                    || matches!(
+                                        change,
+                                        project::PathChange::Added | project::PathChange::Removed
+                                    )
+                                    || project.buffer_store().read(cx).get_by_path(&path).is_none())
+                        })
                     })
                 {
                     view.queue_latex(false, cx);
@@ -418,10 +423,8 @@ impl PdfView {
             .entry(buffer.entity_id())
             .or_insert_with(|| {
                 cx.subscribe(buffer, |view, buffer, event: &BufferEvent, cx| {
-                    if matches!(
-                        event,
-                        BufferEvent::Edited { .. } | BufferEvent::Saved | BufferEvent::Reloaded
-                    ) && let Some(preview) = &view.latex
+                    if matches!(event, BufferEvent::Edited { .. } | BufferEvent::Reloaded)
+                        && let Some(preview) = &view.latex
                         && let Some(path) = buffer
                             .read(cx)
                             .file()
@@ -441,6 +444,7 @@ impl PdfView {
         if !immediate && !preview.live {
             return;
         }
+        let notify = immediate || preview.debounce.is_none();
         preview.generation += 1;
         preview.ready = immediate;
         preview.debounce = None;
@@ -449,7 +453,7 @@ impl PdfView {
         } else {
             preview.debounce = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(650))
+                    .timer(Duration::from_millis(400))
                     .await;
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |view, cx| {
@@ -462,7 +466,9 @@ impl PdfView {
                 }
             }));
         }
-        cx.notify();
+        if notify {
+            cx.notify();
+        }
     }
 
     fn start_latex(&mut self, cx: &mut Context<Self>) {
@@ -505,10 +511,17 @@ impl PdfView {
             overlays,
             engine: preview.engine,
             page: self.page,
+            visible: self.visible_pages.clone(),
+            cached_images: self
+                .images
+                .iter()
+                .filter_map(|(&index, image)| Some((index, image.as_ref().ok()?.id())))
+                .collect(),
         };
         let generation = preview.generation;
         let executor = cx.background_executor().clone();
-        let job = cx.background_spawn(async move { build::run(input, executor).await });
+        let renderer = cx.svg_renderer();
+        let job = cx.background_spawn(async move { build::run(input, executor, renderer).await });
         preview.build = Some(cx.spawn(async move |view, cx| {
             let result = job.await;
             if let Some(view) = view.upgrade() {
@@ -543,7 +556,27 @@ impl PdfView {
             preview.source = Some(output.source);
         }
         self.loading = None;
-        self.retain_pages(0..0, cx);
+        let mut previous = std::mem::take(&mut self.images);
+        for (index, page) in output.pages {
+            match page {
+                PageUpdate::Unchanged(id) => {
+                    if previous
+                        .get(&index)
+                        .and_then(|image| image.as_ref().ok())
+                        .is_some_and(|image| image.id() == id)
+                        && let Some(image) = previous.remove(&index)
+                    {
+                        self.images.insert(index, image);
+                    }
+                }
+                PageUpdate::Rendered(image) => {
+                    self.images.insert(index, Ok(image));
+                }
+            }
+        }
+        for image in previous.into_values().flatten() {
+            image.release(cx);
+        }
         if self.vertical.scale > 0.
             && let Some(old_page) = self.layout.pages.get(self.page.saturating_sub(1))
             && let Some(new_page) = output.layout.pages.get(self.page.saturating_sub(1))
@@ -555,12 +588,6 @@ impl PdfView {
         self.layout = output.layout;
         self.text = Default::default();
         self.error = None;
-        let image = std::sync::Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            output.pixels,
-        ));
-        image.claim_asset(cx);
-        self.images.insert(output.page_index, Ok(image));
         self.load_text(cx);
         cx.emit(workspace::searchable::SearchEvent::MatchesInvalidated);
     }

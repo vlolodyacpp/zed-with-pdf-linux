@@ -12,11 +12,11 @@ use workspace::searchable::SearchableItemHandle;
 use layout::{Axis, DocumentLayout};
 
 use gpui::{
-    Bounds, Entity, EventEmitter, FocusHandle, Focusable, Image, ImageFormat, ObjectFit, Point,
-    Render, ScrollEvent, Task, canvas, img, point,
+    Bounds, Entity, EventEmitter, FocusHandle, Focusable, Image, ImageFormat, ImageSource,
+    ObjectFit, Point, Render, RenderImage, ScrollEvent, Task, canvas, img, point,
 };
 use project::{Project, ProjectEntryId, ProjectPath};
-use std::{cell::Cell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::BTreeMap, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 use ui::{ScrollAxes, ScrollableHandle, Scrollbars, WithScrollbar, prelude::*};
 use workspace::{
     Pane, WorkspaceId,
@@ -101,6 +101,34 @@ impl PdfSource {
     }
 }
 
+enum PageImage {
+    Asset(Arc<Image>),
+    Decoded { id: u64, image: Arc<RenderImage> },
+}
+
+impl PageImage {
+    fn id(&self) -> u64 {
+        match self {
+            Self::Asset(image) => image.id(),
+            Self::Decoded { id, .. } => *id,
+        }
+    }
+
+    fn source(&self) -> ImageSource {
+        match self {
+            Self::Asset(image) => ImageSource::Image(image.clone()),
+            Self::Decoded { image, .. } => ImageSource::Render(image.clone()),
+        }
+    }
+
+    fn release(self, cx: &mut App) {
+        match self {
+            Self::Asset(image) => image.release_asset(cx),
+            Self::Decoded { image, .. } => cx.drop_image(image, None),
+        }
+    }
+}
+
 pub(super) struct PdfView {
     latex: Option<latex::Preview>,
     document: Entity<Document>,
@@ -113,7 +141,8 @@ pub(super) struct PdfView {
     layout: DocumentLayout,
     restored_center: Option<f32>,
     text: TextState,
-    images: BTreeMap<usize, Result<Arc<Image>, String>>,
+    images: BTreeMap<usize, Result<PageImage, String>>,
+    visible_pages: Range<usize>,
     error: Option<String>,
     loading: Option<Task<()>>,
 }
@@ -146,6 +175,7 @@ impl PdfView {
             restored_center: None,
             text: TextState::default(),
             images: BTreeMap::new(),
+            visible_pages: 0..0,
             error: None,
             loading: None,
         }
@@ -192,27 +222,30 @@ impl PdfView {
         cx.notify();
     }
 
-    fn retain_pages(&mut self, range: std::ops::Range<usize>, cx: &mut App) {
-        self.images.retain(|index, image| {
-            if range.contains(index) {
-                return true;
+    fn retain_pages(&mut self, range: Range<usize>, cx: &mut App) {
+        let outside: Vec<_> = self
+            .images
+            .keys()
+            .copied()
+            .filter(|index| !range.contains(index))
+            .collect();
+        for index in outside {
+            if let Some(Ok(image)) = self.images.remove(&index) {
+                image.release(cx);
             }
-            if let Ok(image) = image {
-                image.clone().release_asset(cx);
-            }
-            false
-        });
+        }
     }
 
-    fn request_pages(&mut self, visible: std::ops::Range<usize>, cx: &mut Context<Self>) {
+    fn request_pages(&mut self, visible: Range<usize>, cx: &mut Context<Self>) {
         let nearby =
             visible.start.saturating_sub(1)..(visible.end + 1).min(self.layout.pages.len());
         self.retain_pages(nearby.clone(), cx);
+        let prefetch = if self.latex.is_some() { 0..0 } else { nearby };
         if self.loading.is_some() {
             return;
         }
         let Some(index) = visible
-            .chain(nearby)
+            .chain(prefetch)
             .find(|index| !self.images.contains_key(index))
         else {
             return;
@@ -229,7 +262,7 @@ impl PdfView {
                     let image = result.map(|png| {
                         let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
                         image.claim_asset(cx);
-                        image
+                        PageImage::Asset(image)
                     });
                     view.images.insert(index, image);
                     cx.notify();
@@ -451,6 +484,7 @@ impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let previous_page = self.page;
         let visible = self.update_layout();
+        self.visible_pages = visible.clone();
         if self.latex.is_none() && self.page != previous_page {
             let path = self.document.read(cx).absolute.clone();
             position::remember(&path, self.page, cx);
@@ -594,7 +628,7 @@ impl Render for PdfView {
             content = content.child(match self.images.get(&index) {
                 Some(Ok(image)) => sheet
                     .child(
-                        img(image.clone())
+                        img(image.source())
                             .size_full()
                             .object_fit(ObjectFit::Contain),
                     )

@@ -1,11 +1,13 @@
 use super::{DocumentLayout, PdfSource, poppler};
+use crate::pdf::PageImage;
 use anyhow::{Context as _, Result};
 use futures::{FutureExt as _, select};
-use gpui::BackgroundExecutor;
+use gpui::{BackgroundExecutor, Image, ImageFormat, SvgRenderer};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::{OsStr, OsString},
     fs,
+    ops::Range,
     os::unix::fs::symlink,
     path::{Component, Path, PathBuf},
     process::Stdio,
@@ -48,14 +50,20 @@ pub(super) struct Input {
     pub(super) overlays: BTreeMap<PathBuf, Vec<u8>>,
     pub(super) engine: Engine,
     pub(super) page: usize,
+    pub(super) visible: Range<usize>,
+    pub(super) cached_images: BTreeMap<usize, u64>,
 }
 
 pub(super) struct Output {
     pub(super) source: PdfSource,
     pub(super) layout: DocumentLayout,
     pub(super) dependencies: BTreeSet<PathBuf>,
-    pub(super) page_index: usize,
-    pub(super) pixels: Vec<u8>,
+    pub(super) pages: BTreeMap<usize, PageUpdate>,
+}
+
+pub(super) enum PageUpdate {
+    Unchanged(u64),
+    Rendered(PageImage),
 }
 
 pub(super) struct Diagnostic {
@@ -152,7 +160,10 @@ fn diagnostic(lines: &VecDeque<String>, cwd: &Path, mirrored: &Path, root: &Path
     }
 }
 
-async fn compile(mut input: Input) -> Result<std::result::Result<Output, Diagnostic>> {
+async fn compile(
+    mut input: Input,
+    renderer: SvgRenderer,
+) -> Result<std::result::Result<Output, Diagnostic>> {
     let temporary = Arc::new(tempfile::Builder::new().prefix("zed-latex-").tempdir()?);
     let mirrored = temporary.path().join("source");
     let output_dir = temporary.path().join("output");
@@ -241,7 +252,24 @@ async fn compile(mut input: Input) -> Result<std::result::Result<Output, Diagnos
     let path = output_path("pdf");
     let layout = DocumentLayout::new(poppler::sizes(&path).map_err(anyhow::Error::msg)?);
     let page_index = input.page.saturating_sub(1).min(layout.pages.len() - 1);
-    let pixels = poppler::render(&path, page_index + 1).map_err(anyhow::Error::msg)?;
+    let visible = if input.visible.is_empty() || input.visible.start >= layout.pages.len() {
+        page_index..page_index + 1
+    } else {
+        input.visible.start..input.visible.end.min(layout.pages.len())
+    };
+    let mut pages = BTreeMap::new();
+    for index in visible {
+        let pixels = poppler::render(&path, index + 1).map_err(anyhow::Error::msg)?;
+        let image = Image::from_bytes(ImageFormat::Png, pixels);
+        let id = image.id();
+        let update = if input.cached_images.get(&index) == Some(&id) {
+            PageUpdate::Unchanged(id)
+        } else {
+            let image = image.to_image_data(renderer.clone())?;
+            PageUpdate::Rendered(PageImage::Decoded { id, image })
+        };
+        pages.insert(index, update);
+    }
     let dependencies = recorder_paths(&output_path("fls"), &cwd, &mirrored, &input.directory)?;
     Ok(Ok(Output {
         source: PdfSource {
@@ -250,8 +278,7 @@ async fn compile(mut input: Input) -> Result<std::result::Result<Output, Diagnos
         },
         layout,
         dependencies,
-        page_index,
-        pixels,
+        pages,
     }))
 }
 
@@ -279,9 +306,10 @@ fn recorder_paths(
 pub(super) async fn run(
     input: Input,
     executor: BackgroundExecutor,
+    renderer: SvgRenderer,
 ) -> std::result::Result<Output, Diagnostic> {
     select! {
-        result = compile(input).fuse() => result.unwrap_or_else(|error| Err(Diagnostic {
+        result = compile(input, renderer).fuse() => result.unwrap_or_else(|error| Err(Diagnostic {
             message: format!("{error:#}"),
             location: None,
         })),
@@ -317,6 +345,8 @@ mod tests {
 \begin{document}
 Draft title
 \input{chapters/introduction}
+\newpage
+Second page
 \end{document}";
         let input = |chapter_text: &str| Input {
             directory: project.path().to_owned(),
@@ -330,15 +360,33 @@ Draft title
             ]),
             engine: Engine::Pdf,
             page: 1,
+            visible: 0..1,
+            cached_images: BTreeMap::new(),
         };
+        let renderer = SvgRenderer::new(Arc::new(()));
 
-        let good = futures::executor::block_on(compile(input("Unsaved chapter")))
+        let good = futures::executor::block_on(compile(input("Unsaved chapter"), renderer.clone()))
             .expect("build environment");
         let output = match good {
             Ok(output) => output,
             Err(error) => panic!("{}", error.message),
         };
         assert!(output.dependencies.contains(&chapter));
+        assert_eq!(output.layout.pages.len(), 2);
+        assert_eq!(output.pages.keys().copied().collect::<Vec<_>>(), [0]);
+        let Some(PageUpdate::Rendered(image)) = output.pages.get(&0) else {
+            panic!("visible page should be decoded before the PDF is shown");
+        };
+        let mut edited = input("Unsaved chapter % invisible comment");
+        edited.cached_images.insert(0, image.id());
+        let unchanged = futures::executor::block_on(compile(edited, renderer.clone()))
+            .expect("build environment");
+        let Ok(unchanged) = unchanged else {
+            panic!("comment should compile")
+        };
+        assert!(
+            matches!(unchanged.pages.get(&0), Some(PageUpdate::Unchanged(id)) if *id == image.id())
+        );
         let text =
             TextLayer::load(output.source.path(), output.layout.pages.len()).expect("text layer");
         assert!(text.source.contains("Draft title"));
@@ -348,8 +396,9 @@ Draft title
             fs::read_to_string(&chapter).expect("unchanged chapter"),
             "saved chapter"
         );
-        let failed = futures::executor::block_on(compile(input(r"\undefinedcommand")))
-            .expect("build environment");
+        let failed =
+            futures::executor::block_on(compile(input(r"\undefinedcommand"), renderer.clone()))
+                .expect("build environment");
         let Err(error) = failed else {
             panic!("invalid chapter should fail");
         };

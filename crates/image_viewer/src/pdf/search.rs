@@ -285,7 +285,8 @@ mod tests {
                     b"P3\n1 1\n255\n255 255 255\n".to_vec(),
                 ));
                 image.claim_asset(cx);
-                view.images.insert(index, Ok(image));
+                view.images
+                    .insert(index, Ok(crate::pdf::PageImage::Asset(image)));
             }
             view.focus.focus(window, cx);
             view
