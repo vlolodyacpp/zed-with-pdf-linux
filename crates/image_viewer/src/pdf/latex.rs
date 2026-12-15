@@ -292,7 +292,8 @@ fn show(
             view
         });
         target.update(cx, |pane, cx| {
-            pane.add_item(Box::new(view), true, false, None, window, cx)
+            // Workspace actions such as Save still target the source pane.
+            pane.add_item(Box::new(view), false, false, None, window, cx)
         });
     }
     if let Some(editor) = editor.and_then(|editor| editor.upgrade()) {
@@ -812,10 +813,15 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn preview_action_reuses_the_right_pane_and_keeps_editor_focus(
+    async fn preview_action_reuses_the_right_pane_and_preserves_saving(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "ctrl-s",
+                workspace::Save { save_intent: None },
+                None,
+            )]);
             cx.set_global(db::AppDatabase::test_new());
             workspace::AppState::test(cx);
             editor::init(cx);
@@ -834,10 +840,15 @@ mod tests {
             .expect("create project");
         fs.insert_file(
             root.join("main.tex"),
-            br"\documentclass{article}\begin{document}Test\end{document}".to_vec(),
+            concat!(
+                r"\documentclass{article}\begin{document}Test\end{document}",
+                "\n"
+            )
+            .as_bytes()
+            .to_vec(),
         )
         .await;
-        let project = Project::test(fs, [root], cx).await;
+        let project = Project::test(fs.clone(), [root], cx).await;
         let (multi_workspace, window_cx) = cx.add_window_view(|window, cx| {
             workspace::MultiWorkspace::test_new(project.clone(), window, cx)
         });
@@ -853,14 +864,38 @@ mod tests {
         });
         let item = task.await.expect("open main source");
         let editor = item.downcast::<Editor>().expect("source editor");
-        for _ in 0..2 {
-            window_cx.update(|window, cx| {
+        let open_preview = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
                 window.dispatch_action(Box::new(OpenPreviewToTheSide), cx);
             });
-            window_cx.run_until_parked();
-        }
+            cx.run_until_parked();
+        };
+        open_preview(window_cx);
+        let edited_text = window_cx.update(|_, cx| {
+            let buffer = editor.read(cx).active_buffer(cx).expect("source buffer");
+            buffer.update(cx, |buffer, cx| {
+                buffer
+                    .edit([(0..0, "% Unsaved edit\n")], None, cx)
+                    .expect("edit the source");
+                buffer.snapshot().text()
+            })
+        });
+        assert!(window_cx.update(|_, cx| item.is_dirty(cx)));
+        window_cx.simulate_keystrokes("ctrl-s");
+        assert!(
+            !window_cx.update(|_, cx| item.is_dirty(cx)),
+            "Ctrl+S should clean the source tab immediately after opening the preview"
+        );
+        assert_eq!(
+            fs::Fs::load(&*fs, &root.join("main.tex"))
+                .await
+                .expect("read saved source"),
+            edited_text
+        );
+
+        open_preview(window_cx);
         window_cx.update(|window, cx| {
             let workspace = workspace.read(cx);
             assert_eq!(workspace.panes().len(), 2);
