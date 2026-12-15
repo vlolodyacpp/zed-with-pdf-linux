@@ -2,11 +2,11 @@
 
 Open a PDF next to your code, search with **Ctrl + F**, and copy text without leaving Zed. This unofficial fork of [Zed](https://github.com/zed-industries/zed) adds a read-only viewer for local PDF files.
 
-**[Download v0.1.1](https://github.com/vlolodyacpp/zed-with-pdf-linux/releases/tag/v0.1.1)** · [Performance results](#pdf-performance) · [Keyboard and mouse controls](#controls) · [Build from source](#build-from-source)
+**[Download v0.2.0](https://github.com/vlolodyacpp/zed-with-pdf-linux/releases/tag/v0.2.0)** · [Performance results](#pdf-performance) · [Keyboard and mouse controls](#controls) · [Build from source](#build-from-source)
 
 ## Resume reading
 
-**New in v0.1.1 (15 December 2026)** — Open a PDF, move to a page, then close and reopen the file. The viewer returns to the page shown in the toolbar, even after restarting Zed. Zoom resets to fit. Press **Home** to return to page one and clear the saved position.
+**Since v0.1.1** — Open a PDF, move to a page, then close and reopen the file. The viewer returns to the page shown in the toolbar, even after restarting Zed. Zoom resets to fit. Press **Home** to return to page one and clear the saved position.
 
 The viewer stores the page number locally in Zed’s profile using an identifier derived from the absolute file path. The PDF stays unchanged. Files with the same name in different folders have independent positions. Moving or renaming a file gives it a new location. If a document gets shorter, the viewer opens its last page when the saved page is out of range.
 
@@ -16,12 +16,12 @@ Both packages target **x86-64 Linux with glibc 2.43 or newer**. Tested on Fedora
 
 | Package | How to launch |
 | --- | --- |
-| [AppImage](https://github.com/vlolodyacpp/zed-with-pdf-linux/releases/download/v0.1.1/Zed-PDF-0.1.1-x86_64.AppImage) | Run `chmod +x Zed-PDF-0.1.1-x86_64.AppImage` once, then double-click it or run `./Zed-PDF-0.1.1-x86_64.AppImage`. |
-| [tar.gz](https://github.com/vlolodyacpp/zed-with-pdf-linux/releases/download/v0.1.1/Zed-PDF-0.1.1-x86_64.tar.gz) | Extract the archive and run `./Zed-PDF-0.1.1-x86_64/AppRun`. This option works without FUSE. |
+| [AppImage](https://github.com/vlolodyacpp/zed-with-pdf-linux/releases/download/v0.2.0/Zed-PDF-0.2.0-x86_64.AppImage) | Run `chmod +x Zed-PDF-0.2.0-x86_64.AppImage` once, then double-click it or run `./Zed-PDF-0.2.0-x86_64.AppImage`. |
+| [tar.gz](https://github.com/vlolodyacpp/zed-with-pdf-linux/releases/download/v0.2.0/Zed-PDF-0.2.0-x86_64.tar.gz) | Extract the archive and run `./Zed-PDF-0.2.0-x86_64/AppRun`. This option works without FUSE. |
 
-If FUSE is unavailable, run `./Zed-PDF-0.1.1-x86_64.AppImage --appimage-extract-and-run`. On Fedora 44 we tested this mode and the extracted archive with a 38-page document. The regular FUSE mount could not be tested in the build environment.
+If FUSE is unavailable, run `./Zed-PDF-0.2.0-x86_64.AppImage --appimage-extract-and-run`. On Fedora 44 we tested this mode and the extracted archive with a 38-page document. The regular FUSE mount could not be tested in the build environment.
 
-Download [SHA256SUMS.txt](https://github.com/vlolodyacpp/zed-with-pdf-linux/releases/download/v0.1.1/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing -c SHA256SUMS.txt` before launching.
+Download [SHA256SUMS.txt](https://github.com/vlolodyacpp/zed-with-pdf-linux/releases/download/v0.2.0/SHA256SUMS.txt) into the same directory and run `sha256sum --ignore-missing -c SHA256SUMS.txt` before launching.
 
 Install **Poppler** for either package. Use `sudo dnf install poppler-utils` on Fedora, `sudo apt install poppler-utils` on Debian and Ubuntu, or `sudo pacman -S poppler` on Arch. The viewer expects `pdfinfo`, `pdftocairo` and `pdftotext` with TSV support in `/usr/bin`. Zed also needs a Vulkan-capable graphics driver.
 
@@ -50,7 +50,7 @@ Measured on Fedora 44 x86-64, Intel Core i5-1335U, Rust 1.100.1 with `-O`, Poppl
 Use a checkout containing both commits, Python 3, Rust and Poppler with `pdfunite`. On Fedora, `bzip2-devel` provides the sample PDF.
 
 ```sh
-git clone --depth 10 https://github.com/vlolodyacpp/zed-with-pdf-linux.git
+git clone --depth 25 https://github.com/vlolodyacpp/zed-with-pdf-linux.git
 cd zed-with-pdf-linux
 RUSTUP_TOOLCHAIN=stable python3 script/pdf-linux/benchmark.py /usr/share/doc/bzip2-devel/manual.pdf
 ```
@@ -59,7 +59,7 @@ RUSTUP_TOOLCHAIN=stable python3 script/pdf-linux/benchmark.py /usr/share/doc/bzi
 
 ## LaTeX Live Preview
 
-Open a local `.tex` file in a trusted workspace. Click **LaTeX Preview** in the editor toolbar or press **Ctrl+K**, then **V**. Keep editing on the left while the PDF updates on the right after a 400 ms pause plus compilation and rendering time. The preview includes unsaved edits to open source files. The current PDF stays visible while the new visible pages are prepared. Pages reuse their existing image when the raster output is identical.
+**New in v0.2.0.** Open a local `.tex` file in a trusted workspace. Click **LaTeX Preview** in the editor toolbar or press **Ctrl+K**, then **V**. Keep editing on the left while the PDF updates on the right after a 400 ms pause plus compilation and rendering time. The preview includes unsaved edits to open source files. The current PDF stays visible while the new visible pages are prepared. Pages reuse their existing image when the raster output is identical.
 
 Open the project folder for multi-file documents. The preview recognizes `% !TeX root = ../main.tex`, standalone documents and the closest `main.tex` in the project. Run **LaTeX: Choose Main File** to select a different entry point.
 
@@ -96,11 +96,11 @@ Follow [Zed’s Linux build guide](docs/src/development/linux.md) for the system
 cargo run --locked -p zed -- /absolute/path/to/document.pdf
 ```
 
-For optimized packages, see the [v0.1.1 build instructions](script/pdf-linux/README.md). The editor and CLI are based on Zed 1.34.0, with the upstream development channel retained.
+For optimized packages, see the [v0.2.0 build instructions](script/pdf-linux/README.md). The editor and CLI are based on Zed 1.34.0, with the upstream development channel retained.
 
 ## Verify the viewer
 
-All 18 image viewer tests passed on Fedora 44, including nine PDF tests. They cover immediate reopening, separate file paths, saving on exit and reopening a shortened document. One GPUI test simulates selecting Cyrillic text with the mouse, copying it with Ctrl + C and navigating between matches on different pages.
+The image viewer test suite covers PDF page restoration, immediate reopening, separate file paths, saving on exit and reopening a shortened document. LaTeX tests cover compilation with unsaved edits, reuse of unchanged page images and saving with Ctrl + S after opening the preview. One GPUI test simulates selecting Cyrillic text with the mouse, copying it with Ctrl + C and navigating between matches on different pages.
 
 ```sh
 cargo check --locked -p image_viewer
@@ -121,4 +121,4 @@ target/test-pdf
 
 ## Credits and licensing
 
-Zed is developed by [Zed Industries and contributors](https://github.com/zed-industries/zed). This community fork is independent of Zed Industries. Zed and its logos are trademarks of Zed Industries, Inc. We modified Zed on 14–15 December 2026 to add the Linux PDF viewer and page restoration. The source is primarily [GPL-3.0-or-later](LICENSE-GPL), with [Apache-2.0](LICENSE-APACHE) components where marked. The release packages include third-party notices in `licenses/`.
+Zed is developed by [Zed Industries and contributors](https://github.com/zed-industries/zed). This community fork is independent of Zed Industries. Zed and its logos are trademarks of Zed Industries, Inc. We modified Zed on 14–15 December 2026 to add PDF viewing, page restoration and LaTeX Live Preview on Linux. The source is primarily [GPL-3.0-or-later](LICENSE-GPL), with [Apache-2.0](LICENSE-APACHE) components where marked. The release packages include third-party notices in `licenses/`.

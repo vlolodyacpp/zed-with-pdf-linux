@@ -1,6 +1,6 @@
-# Packaging Zed PDF 0.1.1
+# Packaging Zed PDF 0.2.0
 
-Run from the repository root on x86-64 Linux. Build from the `v0.1.1` tag. The release uses Rust 1.100.1, Fedora 44, LLVM lld and Zed’s `release-fast` profile at optimization level 2. Keep the upstream Linux build dependencies installed along with Python 3, GNU binutils, desktop-file-utils and squashfs-tools with Zstandard support.
+Run from the repository root on x86-64 Linux. Build from the `v0.2.0` tag. The release uses Rust 1.100.1, Fedora 44, LLVM lld and Zed’s `release-fast` profile at optimization level 2. Keep the upstream Linux build dependencies installed along with Python 3, GNU binutils, desktop-file-utils and squashfs-tools with Zstandard support.
 
 1. Install `cargo-about` 0.8.2 on PATH, for example with `cargo install cargo-about --version 0.8.2 --locked`.
 2. Run `RUSTUP_TOOLCHAIN=stable bash script/pdf-linux/build.sh`. This generates third-party notices before building the editor and CLI.

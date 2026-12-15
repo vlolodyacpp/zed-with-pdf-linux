@@ -3,7 +3,7 @@
 set -euo pipefail
 tools=$(realpath "${1:?Pass a directory containing runtime-x86_64 and LICENSE-AppImage}")
 dest=$(realpath -m "${2:-dist}")
-version=0.1.1
+version=0.2.0
 name="Zed-PDF-$version-x86_64"
 mkdir -p "$dest"
 test -s assets/licenses.md
@@ -53,7 +53,7 @@ cat > "$app/AppRun" <<'LAUNCH'
 set -eu
 root=$(dirname "$(readlink -f "$0")")
 if [ "${1-}" = "--version" ]; then
-    echo 'Zed PDF 0.1.1 (Linux x86_64, Zed 1.34.0)'
+    echo 'Zed PDF 0.2.0 (Linux x86_64, Zed 1.34.0)'
     exit 0
 fi
 export ZED_UPDATE_EXPLANATION='Download Zed PDF updates from https://github.com/vlolodyacpp/zed-with-pdf-linux/releases'
@@ -62,9 +62,9 @@ exec "$root/usr/libexec/zed-editor" --user-data-dir "$data" "$@"
 LAUNCH
 chmod 755 "$app/AppRun"
 cat > "$app/README.txt" <<'INFO'
-Zed PDF 0.1.1 for x86_64 Linux
+Zed PDF 0.2.0 for x86_64 Linux
 Requires glibc 2.43 or later. Tested on Fedora 44.
-Unofficial fork of Zed, modified 14-15 December 2026 to add PDF viewing and page restoration.
+Unofficial fork of Zed, modified 14-15 December 2026 to add PDF viewing, page restoration and LaTeX Live Preview.
 Distributed under GPL-3.0-or-later with Apache-2.0 components where marked.
 Zed and its logos are trademarks of Zed Industries, Inc.
 Run ./AppRun or ./AppRun /path/to/document.pdf.
@@ -72,9 +72,11 @@ For PDF support install poppler-utils (Fedora, Debian, Ubuntu) or poppler (Arch)
 The viewer uses /usr/bin/pdfinfo, pdftocairo and pdftotext with TSV support.
 Ctrl+F searches, Ctrl+wheel zooms, Ctrl+C copies the selected text.
 Reopening a PDF restores its page by file path. Press Home to reset it.
+Install TeX Live for LaTeX Live Preview. Open a .tex file in a trusted workspace
+and click LaTeX Preview or press Ctrl+K, then V.
 The launcher uses a separate data directory, configurable via ZED_PDF_DATA_DIR.
 Updates, source code and build instructions:
-https://github.com/vlolodyacpp/zed-with-pdf-linux/tree/v0.1.1
+https://github.com/vlolodyacpp/zed-with-pdf-linux/tree/v0.2.0
 AppImage runtime source:
 https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef
 See licenses/ for licenses and third-party notices.
