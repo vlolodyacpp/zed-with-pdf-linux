@@ -1,3 +1,4 @@
+pub(super) mod latex;
 mod layout;
 mod poppler;
 mod position;
@@ -88,7 +89,20 @@ impl ScrollableHandle for PdfScroll {
     }
 }
 
+#[derive(Clone)]
+struct PdfSource {
+    path: PathBuf,
+    _owner: Option<Arc<tempfile::TempDir>>,
+}
+
+impl PdfSource {
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
 pub(super) struct PdfView {
+    latex: Option<latex::Preview>,
     document: Entity<Document>,
     focus: FocusHandle,
     page: usize,
@@ -97,6 +111,7 @@ pub(super) struct PdfView {
     horizontal: Axis,
     vertical: Axis,
     layout: DocumentLayout,
+    restored_center: Option<f32>,
     text: TextState,
     images: BTreeMap<usize, Result<Arc<Image>, String>>,
     error: Option<String>,
@@ -110,9 +125,16 @@ impl PdfView {
     }
 
     fn new(document: Entity<Document>, page: usize, zoom: f32, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::empty(document, page, zoom, cx);
+        view.reload(cx);
+        view
+    }
+
+    fn empty(document: Entity<Document>, page: usize, zoom: f32, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| view.retain_pages(0..0, cx))
             .detach();
-        let mut view = Self {
+        Self {
+            latex: None,
             document,
             focus: cx.focus_handle(),
             page,
@@ -121,13 +143,22 @@ impl PdfView {
             horizontal: Axis::default(),
             vertical: Axis::default(),
             layout: DocumentLayout::default(),
+            restored_center: None,
             text: TextState::default(),
             images: BTreeMap::new(),
             error: None,
             loading: None,
-        };
-        view.reload(cx);
-        view
+        }
+    }
+
+    fn source(&self, cx: &App) -> Option<PdfSource> {
+        match &self.latex {
+            Some(preview) => preview.source.clone(),
+            None => Some(PdfSource {
+                path: self.document.read(cx).absolute.clone(),
+                _owner: None,
+            }),
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -186,8 +217,10 @@ impl PdfView {
         else {
             return;
         };
-        let path = self.document.read(cx).absolute.clone();
-        let task = cx.background_spawn(async move { poppler::render(&path, index + 1) });
+        let Some(source) = self.source(cx) else {
+            return;
+        };
+        let task = cx.background_spawn(async move { poppler::render(source.path(), index + 1) });
         self.loading = Some(cx.spawn(async move |view, cx| {
             let result = task.await;
             if let Some(view) = view.upgrade() {
@@ -222,7 +255,9 @@ impl PdfView {
         let (x, y) = if self.vertical.scale > 0. {
             (
                 self.horizontal.center(offset.x.into()),
-                self.vertical.center(offset.y.into()),
+                self.restored_center
+                    .take()
+                    .unwrap_or_else(|| self.vertical.center(offset.y.into())),
             )
         } else {
             (
@@ -355,14 +390,13 @@ impl Focusable for PdfView {
 impl Item for PdfView {
     type Event = ();
     fn tab_content_text(&self, _: usize, cx: &App) -> SharedString {
-        self.document
-            .read(cx)
-            .absolute
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-            .into()
+        let path = &self.document.read(cx).absolute;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if self.latex.is_some() {
+            format!("{name} Preview").into()
+        } else {
+            name.into_owned().into()
+        }
     }
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {
         Some(self.document.read(cx).absolute.display().to_string().into())
@@ -372,7 +406,9 @@ impl Item for PdfView {
         cx: &App,
         callback: &mut dyn FnMut(gpui::EntityId, &dyn project::ProjectItem),
     ) {
-        callback(self.document.entity_id(), self.document.read(cx));
+        if self.latex.is_none() {
+            callback(self.document.entity_id(), self.document.read(cx));
+        }
     }
     fn as_searchable(
         &self,
@@ -382,7 +418,7 @@ impl Item for PdfView {
         Some(Box::new(handle.clone()))
     }
     fn can_split(&self) -> bool {
-        true
+        self.latex.is_none()
     }
     fn clone_on_split(
         &self,
@@ -390,9 +426,11 @@ impl Item for PdfView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<Entity<Self>>> {
-        Task::ready(Some(cx.new(|cx| {
-            Self::new(self.document.clone(), self.page, self.zoom, cx)
-        })))
+        Task::ready(
+            self.latex
+                .is_none()
+                .then(|| cx.new(|cx| Self::new(self.document.clone(), self.page, self.zoom, cx))),
+        )
     }
 }
 
@@ -413,7 +451,7 @@ impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let previous_page = self.page;
         let visible = self.update_layout();
-        if self.page != previous_page {
+        if self.latex.is_none() && self.page != previous_page {
             let path = self.document.read(cx).absolute.clone();
             position::remember(&path, self.page, cx);
         }
@@ -454,8 +492,21 @@ impl Render for PdfView {
                     .on_click(cx.listener(|view, _, _, cx| view.set_zoom(view.zoom * 1.15, cx))),
             )
             .child(
-                Button::new("reload", "Reload")
-                    .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
+                Button::new(
+                    "reload",
+                    if self.latex.is_some() {
+                        "Build"
+                    } else {
+                        "Reload"
+                    },
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if view.latex.is_some() {
+                        view.queue_latex(true, cx);
+                    } else {
+                        view.reload(cx);
+                    }
+                })),
             );
         let toolbar = if count == 0 {
             toolbar
@@ -508,9 +559,13 @@ impl Render for PdfView {
                 .size_full(),
             );
         if count == 0 {
-            content = content.child(Label::new(
-                self.error.clone().unwrap_or_else(|| "Loading PDF…".into()),
-            ));
+            content = content.child(Label::new(self.error.clone().unwrap_or_else(|| {
+                if self.latex.is_some() {
+                    String::new()
+                } else {
+                    "Loading PDF…".into()
+                }
+            })));
         }
         let offset = self.scroll.offset();
         for index in visible {
@@ -612,6 +667,7 @@ impl Render for PdfView {
                 cx.stop_propagation();
                 view.go_to(page, cx);
             }))
+            .children(self.latex_controls(cx))
             .child(toolbar)
             .child(content)
     }

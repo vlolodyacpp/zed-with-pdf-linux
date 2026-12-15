@@ -610,6 +610,13 @@
     },
   },
   {
+    "context": "Editor && (extension == tex || extension == latex)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-k v": "latex::OpenPreviewToTheSide",
+    },
+  },
+  {
     "context": "Editor && extension == svg",
     "use_key_equivalents": true,
     "bindings": {

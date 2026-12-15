@@ -1121,7 +1121,10 @@ impl ToolbarItemView for ImageViewToolbarControls {
 pub fn init(cx: &mut App) {
     workspace::register_project_item::<ImageView>(cx);
     #[cfg(target_os = "linux")]
-    workspace::register_project_item::<pdf::PdfView>(cx);
+    {
+        workspace::register_project_item::<pdf::PdfView>(cx);
+        pdf::latex::init(cx);
+    }
     workspace::register_serializable_item::<ImageView>(cx);
 }
 

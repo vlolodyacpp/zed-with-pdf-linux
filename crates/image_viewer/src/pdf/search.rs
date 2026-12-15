@@ -66,9 +66,11 @@ impl TextState {
 
 impl PdfView {
     pub(super) fn load_text(&mut self, cx: &mut Context<Self>) {
-        let path = self.document.read(cx).absolute.clone();
+        let Some(source) = self.source(cx) else {
+            return;
+        };
         let count = self.layout.pages.len();
-        let task = cx.background_spawn(async move { TextLayer::load(&path, count) });
+        let task = cx.background_spawn(async move { TextLayer::load(source.path(), count) });
         self.text.loading = Some(cx.spawn(async move |view, cx| {
             let result = task.await;
             if let Some(view) = view.upgrade() {
