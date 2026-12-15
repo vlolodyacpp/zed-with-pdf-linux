@@ -1,5 +1,6 @@
 mod layout;
 mod poppler;
+mod position;
 mod search;
 mod text;
 
@@ -103,6 +104,11 @@ pub(super) struct PdfView {
 }
 
 impl PdfView {
+    fn open(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
+        let page = position::load(&document.read(cx).absolute, cx);
+        Self::new(document, page, 1., cx)
+    }
+
     fn new(document: Entity<Document>, page: usize, zoom: f32, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| view.retain_pages(0..0, cx))
             .detach();
@@ -399,13 +405,18 @@ impl ProjectItem for PdfView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(item, 1, 1., cx)
+        Self::open(item, cx)
     }
 }
 
 impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let previous_page = self.page;
         let visible = self.update_layout();
+        if self.page != previous_page {
+            let path = self.document.read(cx).absolute.clone();
+            position::remember(&path, self.page, cx);
+        }
         if !visible.is_empty() {
             self.request_pages(visible.clone(), cx);
         }
